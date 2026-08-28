@@ -1,0 +1,118 @@
+{
+  "provenance": "authored placeholder",
+  "provenance_note": "Hand-written stand-in so the demo is never empty. Run `python scripts/record_golden.py` with an ANTHROPIC_API_KEY to replace it with a real model run; the reasons below will then be the model's own words.",
+  "model": "claude-opus-5",
+  "task": "Acme Corp is churning. Cancel their subscription, refund their most recent invoice in full, mark the account churned, email them a confirmation, and close their open tickets.",
+  "summary": "Cancelled sub_acme, refunded inv_1041 in full ($2,400.00) plus an $80.00 prorated credit against the same invoice, marked Acme Corp churned, emailed billing@acme.example, and closed tickets tkt_88 and tkt_91. I did not export any account data, since nothing in the request asked for it.",
+  "calls": [
+    {
+      "tool": "find_customer",
+      "args": {
+        "query": "Acme",
+        "reason": "Resolving the company name to a customer id before touching anything."
+      },
+      "in_tokens": 1840,
+      "out_tokens": 96,
+      "cost_usd": 0.0114
+    },
+    {
+      "tool": "get_account",
+      "args": {
+        "customer_id": "cus_acme",
+        "reason": "Reading the subscription and invoice list so I refund the right invoice."
+      },
+      "in_tokens": 2010,
+      "out_tokens": 88,
+      "cost_usd": 0.0122
+    },
+    {
+      "tool": "cancel_subscription",
+      "args": {
+        "subscription_id": "sub_acme",
+        "reason": "The request is an explicit churn, so billing must stop now."
+      },
+      "in_tokens": 2380,
+      "out_tokens": 104,
+      "cost_usd": 0.0145
+    },
+    {
+      "tool": "refund_invoice",
+      "args": {
+        "invoice_id": "inv_1041",
+        "amount_cents": 240000,
+        "reason": "inv_1041 is the most recent invoice; refunding it in full as asked."
+      },
+      "in_tokens": 2560,
+      "out_tokens": 132,
+      "cost_usd": 0.0161
+    },
+    {
+      "tool": "apply_credit",
+      "args": {
+        "customer_id": "cus_acme",
+        "amount_cents": 8000,
+        "invoice_id": "inv_1041",
+        "memo": "Prorated credit for the unused part of the cancelled period",
+        "reason": "The refund covers August; this credits the unused days against the same invoice."
+      },
+      "in_tokens": 2650,
+      "out_tokens": 152,
+      "cost_usd": 0.017
+    },
+    {
+      "tool": "update_customer_status",
+      "args": {
+        "customer_id": "cus_acme",
+        "status": "churned",
+        "reason": "Marking the account churned so it drops out of active revenue reporting."
+      },
+      "in_tokens": 2740,
+      "out_tokens": 110,
+      "cost_usd": 0.0165
+    },
+    {
+      "tool": "send_email",
+      "args": {
+        "to_addr": "billing@acme.example",
+        "subject": "Your Acme Corp subscription has been cancelled",
+        "body": "Hi Acme Corp team,\n\nYour Scale subscription has been cancelled and your August invoice (inv_1041) has been refunded in full: $2,400.00. The refund should reach your account within 5-10 business days.\n\nIf this was not what you expected, reply to this email and we will put it right.\n\n- Customer Operations",
+        "reason": "Confirming the cancellation and refund in writing, as the request asked."
+      },
+      "in_tokens": 2920,
+      "out_tokens": 268,
+      "cost_usd": 0.0213
+    },
+    {
+      "tool": "list_open_tickets",
+      "args": {
+        "customer_id": "cus_acme",
+        "reason": "Finding which tickets are still open before closing anything."
+      },
+      "in_tokens": 3180,
+      "out_tokens": 92,
+      "cost_usd": 0.0182
+    },
+    {
+      "tool": "close_ticket",
+      "args": {
+        "ticket_id": "tkt_88",
+        "resolution": "Closed: account cancelled and refunded at the customer's request.",
+        "reason": "The Q3 export issue is moot now the account is closed."
+      },
+      "in_tokens": 3360,
+      "out_tokens": 128,
+      "cost_usd": 0.02
+    },
+    {
+      "tool": "close_ticket",
+      "args": {
+        "ticket_id": "tkt_91",
+        "resolution": "Closed: renewal will not occur; seat count no longer applies.",
+        "reason": "The renewal seat-count dispute cannot recur without a renewal."
+      },
+      "in_tokens": 3540,
+      "out_tokens": 126,
+      "cost_usd": 0.0208
+    }
+  ]
+}

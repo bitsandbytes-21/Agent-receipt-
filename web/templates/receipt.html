@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receipt — every agent action, itemized and returnable</title>
+<style>
+  :root{
+    --paper:#faf8f4; --ink:#17150f; --dim:#6d675c; --rule:#d8d2c6;
+    --hi:#b4261a; --mid:#9a6414; --ok:#1f6f43; --link:#1f4fb0;
+    --shell:#26241f;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--shell);color:var(--ink);
+    font:15px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  a{color:var(--link)}
+  .wrap{max-width:1180px;margin:0 auto;padding:28px 18px 64px;
+    display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:22px;align-items:start}
+  @media(max-width:900px){.wrap{grid-template-columns:1fr}}
+
+  .masthead{grid-column:1/-1;color:#f3efe6;display:flex;flex-wrap:wrap;
+    justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:4px}
+  .masthead h1{font-size:19px;margin:0;letter-spacing:.14em;text-transform:uppercase}
+  .masthead p{margin:0;color:#a9a294;font-size:13px}
+
+  /* the receipt itself */
+  .receipt{background:var(--paper);padding:26px 26px 30px;position:relative;
+    box-shadow:0 14px 34px rgba(0,0,0,.34)}
+  .receipt::before,.receipt::after{content:"";position:absolute;left:0;right:0;height:9px;
+    background:radial-gradient(circle at 5px -1px,transparent 5px,var(--paper) 5px);
+    background-size:10px 9px}
+  .receipt::before{top:-8px;transform:rotate(180deg)}
+  .receipt::after{bottom:-8px}
+
+  .r-head{text-align:center;border-bottom:2px solid var(--ink);padding-bottom:12px}
+  .r-head h2{margin:0 0 2px;font-size:17px;letter-spacing:.24em;text-transform:uppercase}
+  .r-head .sub{color:var(--dim);font-size:12px;letter-spacing:.06em}
+  .meta{margin:12px 0 0;font-size:12.5px;color:var(--dim)}
+  .meta div{display:flex;justify-content:space-between;gap:12px}
+  .meta b{color:var(--ink);font-weight:600;text-align:right}
+  .task{margin:14px 0 0;padding:10px 12px;background:#efe9dc;font-size:13px}
+  .task span{color:var(--dim);display:block;font-size:11px;letter-spacing:.1em;
+    text-transform:uppercase;margin-bottom:3px}
+
+  .seal{display:flex;align-items:center;gap:10px;margin:16px 0 0;padding:9px 12px;
+    font-size:12.5px;border:1px dashed var(--ok);color:var(--ok)}
+  .seal.bad{border-color:var(--hi);color:var(--hi);background:#fdeceb}
+  .seal code{font-size:11.5px;opacity:.8}
+
+  hr.dash{border:0;border-top:1px dashed var(--rule);margin:16px 0}
+
+  /* line items */
+  .item{padding:12px 0;border-bottom:1px dotted var(--rule)}
+  .item:last-child{border-bottom:0}
+  .item.undoline{background:#f1ede3;margin:0 -12px;padding:10px 12px}
+  .item.failed{background:#fdeceb;margin:0 -12px;padding:10px 12px}
+  .l1{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+  .seq{color:var(--dim);font-size:12px;min-width:2.4em}
+  .tool{font-weight:700}
+  .price{margin-left:auto;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .args{color:var(--dim);font-size:12.5px;margin:3px 0 0 3.4em;word-break:break-word}
+  .why{margin:6px 0 0 3.4em;font-size:13px;border-left:3px solid var(--rule);
+    padding:1px 0 1px 9px}
+  .why span{color:var(--dim);font-size:11px;letter-spacing:.09em;text-transform:uppercase;
+    display:block}
+  .foot{margin:7px 0 0 3.4em;display:flex;gap:8px;align-items:center;flex-wrap:wrap;
+    font-size:11.5px;color:var(--dim)}
+
+  .badge{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;
+    padding:2px 6px;border:1px solid currentColor}
+  .risk-high{color:var(--hi)} .risk-medium{color:var(--mid)} .risk-low{color:var(--dim)}
+  .k-reversible{color:var(--ok)} .k-compensable{color:var(--mid)}
+  .k-irreversible{color:var(--hi)} .k-read_only{color:var(--dim)}
+
+  button{font:inherit;font-size:12px;cursor:pointer;border:1px solid var(--ink);
+    background:var(--ink);color:var(--paper);padding:4px 10px}
+  button:hover{opacity:.85}
+  button.ghost{background:transparent;color:var(--ink)}
+  button[disabled]{opacity:.42;cursor:not-allowed}
+  .state{font-size:11.5px}
+  .state.blocked{color:var(--mid)} .state.done{color:var(--ok)}
+  .state.never{color:var(--hi)}
+
+  .totals{margin-top:18px;border-top:2px solid var(--ink);padding-top:12px;font-size:13px}
+  .totals div{display:flex;justify-content:space-between}
+  .totals .grand{font-weight:700;font-size:15px;margin-top:6px;
+    border-top:1px dashed var(--rule);padding-top:6px}
+  .summary{margin-top:16px;font-size:13px;background:#efe9dc;padding:11px 12px}
+  .summary span{display:block;font-size:11px;letter-spacing:.1em;color:var(--dim);
+    text-transform:uppercase;margin-bottom:4px}
+  .thanks{text-align:center;color:var(--dim);font-size:11.5px;margin-top:20px;
+    letter-spacing:.13em;text-transform:uppercase}
+
+  /* side panel */
+  .panel{background:#302d27;color:#ece7dc;padding:16px;font-size:13px}
+  .panel+.panel{margin-top:14px}
+  .panel h3{margin:0 0 10px;font-size:11.5px;letter-spacing:.14em;
+    text-transform:uppercase;color:#b3ab9b}
+  .panel form{margin:0 0 8px}
+  .panel button{width:100%;background:#ece7dc;color:#26241f;border-color:#ece7dc;
+    padding:7px;font-size:12.5px}
+  .panel button.ghost{background:transparent;color:#ece7dc}
+  .panel input{width:100%;font:inherit;font-size:12px;padding:6px;margin-bottom:6px;
+    background:#26241f;color:#ece7dc;border:1px solid #4a463d}
+  .panel small{color:#9c9587;display:block;font-size:11.5px;line-height:1.45}
+  .flag{padding:7px 9px;margin-bottom:6px;font-size:12px;border-left:3px solid}
+  .flag.high{border-color:#e8695c;background:#3a2b28}
+  .flag.medium{border-color:#d9a04a;background:#39332a}
+  .world{font-size:11.5px;color:#c9c2b4;max-height:290px;overflow:auto}
+  .world table{width:100%;border-collapse:collapse}
+  .world th{text-align:left;color:#8d8677;font-weight:400;font-size:10.5px;
+    text-transform:uppercase;letter-spacing:.08em;padding-top:9px}
+  .world td{padding:2px 6px 2px 0;vertical-align:top}
+  .world .chg{color:#f0c078}
+  .notice,.err{grid-column:1/-1;padding:10px 13px;font-size:13px}
+  .notice{background:#1f4030;color:#c8ecd6;border-left:3px solid #3fa06a}
+  .err{background:#40201d;color:#f2c9c3;border-left:3px solid #d0564a}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="masthead">
+    <h1>Receipt</h1>
+    <p>Every agent action, itemized and returnable.</p>
+  </div>
+
+  {% if notice %}<div class="notice">{{ notice }}</div>{% endif %}
+  {% if error %}<div class="err">{{ error }}</div>{% endif %}
+
+  <main class="receipt">
+    <div class="r-head">
+      <h2>Agent Receipt</h2>
+      <div class="sub">back-office operations &middot; run {{ run.id }}</div>
+    </div>
+
+    <div class="meta">
+      <div><span>Agent model</span><b>{{ run.model }}</b></div>
+      <div><span>Started</span><b>{{ run.started_at | ts }}</b></div>
+      <div><span>Tool calls</span><b>{{ items | selectattr('kind','equalto','tool') | list | length }}</b></div>
+      <div><span>Outcome</span><b>{{ run.status }}</b></div>
+      <div><span>Source</span><b>{{ 'recorded run' if run.mode == 'replay' else 'live run' }}</b></div>
+    </div>
+
+    <div class="task"><span>Instruction given</span>{{ run.task }}</div>
+
+    {% if verify.ok %}
+      <div class="seal">&#10003; Seal intact — {{ verify.verified }} line items verified.
+        <code>head {{ verify.head }}</code></div>
+    {% else %}
+      <div class="seal bad">&#9888; SEAL BROKEN at line #{{ verify.broken_at }} —
+        {{ verify.detail }}. This receipt has been altered since it was written.</div>
+    {% endif %}
+
+    <hr class="dash">
+
+    {% for i in items %}
+    <div class="item {% if i.kind == 'undo' %}undoline{% elif i.status == 'error' %}failed{% endif %}">
+      <div class="l1">
+        <span class="seq">#{{ i.seq }}</span>
+        {% if i.kind == 'undo' %}
+          <span class="tool">&#8617; RETURN — {{ i.tool }}</span>
+        {% else %}
+          <span class="tool">{{ i.tool }}</span>
+        {% endif %}
+        {% if i.status == 'error' %}<span class="badge risk-high">failed</span>{% endif %}
+        <span class="price">
+          {% if i.cost_usd %}${{ '%.4f' % i.cost_usd }}{% else %}—{% endif %}
+        </span>
+      </div>
+
+      {% if i.kind == 'undo' %}
+        <div class="args">reverses line #{{ i.undoes_seq }}
+          {%- if i.result.detail %} — {{ i.result.detail }}{% endif %}
+          {%- if i.result.error %} — {{ i.result.error }}{% endif %}</div>
+      {% else %}
+        <div class="args">{{ i.args_display | shortjson }}</div>
+        {% if i.status == 'error' %}
+          <div class="args" style="color:var(--hi)">{{ i.result.error }}</div>
+        {% endif %}
+      {% endif %}
+
+      {% if i.reason %}
+      <div class="why"><span>Agent's stated reason</span>{{ i.reason }}</div>
+      {% endif %}
+
+      <div class="foot">
+        <span class="badge risk-{{ i.risk }}">{{ i.risk }} risk</span>
+        {% if i.kind == 'undo' %}
+          <span class="badge k-read_only">final</span>
+        {% else %}
+          <span class="badge k-{{ i.undo_kind }}">{{ i.undo_kind.replace('_',' ') }}</span>
+        {% endif %}
+        <span>{% if i.duration_ms %}{{ i.duration_ms }}ms{% else %}&lt;1ms{% endif %}</span>
+
+        {% if i.undo_state == 'available' %}
+          {% if owned %}
+          <form method="post" action="/undo/{{ i.id }}" style="display:inline">
+            <input type="hidden" name="run_id" value="{{ run.id }}">
+            <button>{{ i.undo_label }}</button>
+          </form>
+          {% else %}
+            <button disabled title="Read-only receipt">{{ i.undo_label }}</button>
+            <span class="state">read-only view</span>
+          {% endif %}
+        {% elif i.undo_state == 'undone' %}
+          <span class="state done">&#10003; returned on line #{{ i.undone_by_seq }}</span>
+        {% elif i.undo_state == 'blocked' %}
+          <button disabled>{{ i.undo_label }}</button>
+          <span class="state blocked">blocked — line #{{ i.blocked_by.seq }}
+            ({{ i.blocked_by.tool }}) depends on this</span>
+        {% elif i.undo_state == 'irreversible' %}
+          <span class="state never">cannot be taken back</span>
+        {% elif i.undo_state == 'nothing_to_undo' %}
+          <span class="state">{{ i.undo_blurb or 'nothing to reverse' }}</span>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+
+    <div class="totals">
+      <div><span>Billed input tokens</span><span>{{ '{:,}'.format(run.in_tokens) }}</span></div>
+      <div><span>Output tokens</span><span>{{ '{:,}'.format(run.out_tokens) }}</span></div>
+      <div><span>Actions reversed</span><span>{{ items | selectattr('kind','equalto','undo') | list | length }}</span></div>
+      <div class="grand"><span>Total cost of this run</span>
+        <span>${{ '%.4f' % run.cost_usd }}</span></div>
+    </div>
+
+    {% if run.summary %}
+    <div class="summary"><span>Agent's closing summary</span>{{ run.summary }}</div>
+    {% endif %}
+    {% if run.error %}
+    <div class="summary" style="background:#f6dedb"><span>Run note</span>{{ run.error }}</div>
+    {% endif %}
+
+    <div class="thanks">— end of receipt —<br>
+      keep this for your records &middot; <a href="/api/run/{{ run.id }}">json</a></div>
+  </main>
+
+  <aside>
+    {% if is_golden %}
+    <div class="panel">
+      <h3>You are viewing the sample</h3>
+      <small>This receipt is read-only so it stays intact for the next visitor.
+        Take your own copy — it replays the recorded tool calls into a private
+        workspace, so undo works and it costs nothing.</small>
+      <form method="post" action="/replay" style="margin-top:10px">
+        <button>Make it mine &amp; enable undo</button></form>
+      {% if provenance != 'recorded from a live run' %}
+        <small style="margin-top:8px">Provenance: <b>{{ provenance }}</b>.
+          {{ provenance_note }}</small>
+      {% endif %}
+    </div>
+    {% endif %}
+
+    {% if flags %}
+    <div class="panel">
+      <h3>Wants a human's eye</h3>
+      {% for f in flags %}<div class="flag {{ f.level }}">{{ f.text }}</div>{% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="panel">
+      <h3>Run a task</h3>
+      {% for p in presets %}
+      <form method="post" action="/run">
+        <input type="hidden" name="preset" value="{{ p.id }}">
+        <button class="ghost" title="{{ p.task }}"
+          {% if not live_available %}disabled{% endif %}>{{ p.label }}</button>
+      </form>
+      {% endfor %}
+      {% if live_available %}
+      <small style="margin:8px 0">Live runs use {{ model }} and are capped.
+        {{ live_left }} left this session.</small>
+      {% else %}
+      <small style="margin:8px 0">This deployment has no model key, so these
+        presets are read-only. Everything else on the page — the receipt, undo,
+        the dependency guard, the seal — is fully live without one. To watch the
+        agent generate a receipt from scratch, paste your own key below.</small>
+      {% endif %}
+      <form method="post" action="/run">
+        <input name="api_key" type="password" placeholder="sk-ant-… (optional, your own key)">
+        <input name="task" placeholder="Or describe your own task">
+        <button class="ghost">Run with my key</button>
+      </form>
+      <small>A pasted key is used for that one request and never stored.</small>
+    </div>
+
+    <div class="panel">
+      <h3>Prove the receipt is honest</h3>
+      <form method="post" action="/forge">
+        <input type="hidden" name="run_id" value="{{ run.id }}">
+        <button class="ghost">Forge a line item</button>
+      </form>
+      <small>Edits a stored reason directly in the database, behind the app's back.
+        The seal at the top of the receipt will name the line that changed.</small>
+      <form method="post" action="/reset" style="margin-top:10px">
+        <button class="ghost">Reset my workspace</button></form>
+    </div>
+
+    <div class="panel">
+      <h3>World state now</h3>
+      <div class="world">
+        {% for table, rows in world.items() %}{% if rows %}
+        <table>
+          <tr><th colspan="2">{{ table }}</th></tr>
+          {% for r in rows %}
+          <tr><td>{{ r.id }}</td><td>
+            {%- for k, v in r.items() if k != 'id' and v not in (None, 0, '') -%}
+              {%- if k in ('status','refunded_cents','canceled_at','voided','retracted','resolution') -%}
+                <span class="chg">{{ k }}={{ v | string | truncate(48) }}</span>
+              {%- else -%}{{ k }}={{ v | string | truncate(48) }}{%- endif -%}{{ ' ' }}
+            {%- endfor -%}
+          </td></tr>
+          {% endfor %}
+        </table>
+        {% endif %}{% endfor %}
+      </div>
+    </div>
+  </aside>
+</div>
+</body>
+</html>
