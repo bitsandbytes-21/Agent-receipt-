@@ -46,11 +46,25 @@ class ToolSpec:
 
     @property
     def api_tool(self) -> dict:
+        """Anthropic Messages API shape. `strict` guarantees the schema holds."""
         return {
             "name": self.name,
             "description": self.description,
             "strict": True,
             "input_schema": self.schema,
+        }
+
+    @property
+    def gemini_tool(self) -> dict:
+        """Gemini Interactions API shape. Its schema dialect is an OpenAPI
+        subset with no `additionalProperties`, and it has no equivalent of
+        `strict` - so the forced reason is enforced in execute() instead."""
+        params = {k: v for k, v in self.schema.items() if k != "additionalProperties"}
+        return {
+            "type": "function",
+            "name": self.name,
+            "description": self.description,
+            "parameters": params,
         }
 
 
@@ -124,13 +138,17 @@ def tracked(*, risk: str = "low", undo_kind: str = "irreversible",
     return deco
 
 
-def api_tools() -> list[dict]:
-    """Tool definitions for the Messages API, in a stable order so the prompt
+def api_tools(provider: str = "anthropic") -> list[dict]:
+    """Tool definitions for the given provider, in a stable order so the prompt
     prefix stays cacheable."""
-    return [REGISTRY[n].api_tool for n in sorted(REGISTRY)]
+    names = sorted(REGISTRY)
+    if provider == "gemini":
+        return [REGISTRY[n].gemini_tool for n in names]
+    return [REGISTRY[n].api_tool for n in names]
 
 
-def execute(conn, ctx, *, run_id: str, tool_name: str, args: dict) -> dict:
+def execute(conn, ctx, *, run_id: str, tool_name: str, args: dict,
+            gate: str = "") -> dict:
     """Run one tool call and write exactly one immutable step. Never raises:
     a failed tool is a recorded line item, not a crashed agent."""
     args = dict(args)
@@ -141,7 +159,20 @@ def execute(conn, ctx, *, run_id: str, tool_name: str, args: dict) -> dict:
         return ledger.append_step(
             conn, run_id=run_id, workspace_id=ctx.workspace_id, kind="tool",
             tool=tool_name, args=args, result={"error": "unknown tool"},
-            status="error", reason=reason,
+            status="error", reason=reason, gate=gate,
+        )
+
+    # Anthropic's `strict` makes this unreachable; Gemini has no strict mode,
+    # so this is where "no action without a reason" stops being a request to
+    # the model and becomes a property of the system.
+    if not reason:
+        return ledger.append_step(
+            conn, run_id=run_id, workspace_id=ctx.workspace_id, kind="tool",
+            tool=tool_name, args=args,
+            result={"error": "Refused: every action requires a `reason` naming "
+                             "why you are taking it. Call the tool again with one."},
+            status="blocked", reason="", risk=spec.risk, undo_kind="read_only",
+            gate=gate,
         )
 
     started = time.time()
@@ -168,7 +199,7 @@ def execute(conn, ctx, *, run_id: str, tool_name: str, args: dict) -> dict:
         risk=spec.risk,
         # A tool that failed left nothing behind, so there is nothing to undo.
         undo_kind=spec.undo_kind if status == "ok" else "irreversible",
-        entity=ent,
+        entity=ent, gate=gate,
         undo_payload={"args": args, "result": result, "snapshot": snap},
         started_at=started,
         duration_ms=int((time.time() - started) * 1000),

@@ -57,8 +57,8 @@ def undo_list(conn, run_id: str) -> list[dict]:
         item["undone_by_seq"] = seq_of.get(undone.get(s["id"]))
         item["undoes_seq"] = seq_of.get(s["undoes_step"]) if s["undoes_step"] else None
 
-        if s["kind"] == "undo":
-            item["undo_state"] = "is_undo"
+        if s["kind"] in ("undo", "denied", "signoff"):
+            item["undo_state"] = "is_" + s["kind"]
         elif s["status"] != "ok":
             item["undo_state"] = "nothing_to_undo"
         elif s["id"] in undone:

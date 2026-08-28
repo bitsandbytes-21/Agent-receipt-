@@ -103,6 +103,33 @@
   .panel input{width:100%;font:inherit;font-size:12px;padding:6px;margin-bottom:6px;
     background:#26241f;color:#ece7dc;border:1px solid #4a463d}
   .panel small{color:#9c9587;display:block;font-size:11.5px;line-height:1.45}
+  .pending{margin:16px 0 0;border:2px solid var(--mid);background:#fdf6e6;
+    padding:14px 16px}
+  .pending h4{margin:0 0 8px;font-size:12px;letter-spacing:.12em;
+    text-transform:uppercase;color:var(--mid)}
+  .pending .tool{font-size:15px}
+  .pending .why{margin-left:0;border-color:var(--mid)}
+  .pending .acts{display:flex;gap:8px;align-items:center;margin-top:12px;
+    flex-wrap:wrap}
+  .pending input[type=text]{flex:1;min-width:160px;font:inherit;font-size:12px;
+    padding:6px;border:1px solid var(--rule);background:#fff}
+  button.deny{background:transparent;color:var(--hi);border-color:var(--hi)}
+  button.ok{background:var(--ok);border-color:var(--ok);color:#fff}
+  .sig{margin-top:16px;border-top:2px solid var(--ink);padding-top:12px;
+    font-size:12.5px}
+  .sig .signed{color:var(--ok)}
+  .sig form{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+  .sig input[type=text]{flex:1;min-width:180px;font:inherit;font-size:12px;
+    padding:6px;border:1px solid var(--rule);background:#fff}
+  .item.denyline{background:#fdeceb;margin:0 -12px;padding:10px 12px}
+  .item.signline{background:#eef4ee;margin:0 -12px;padding:10px 12px}
+  .gates label{display:block;margin-bottom:7px;font-size:12.5px;color:#ded8cb;
+    cursor:pointer}
+  .gates input{width:auto;margin:0 6px 0 0}
+  .gates small{margin:1px 0 0 22px}
+  .tasklist{margin:0 0 10px;padding-left:18px;color:#ded8cb;font-size:12.5px}
+  .tasklist li{margin-bottom:4px}
+  .tasklist em{color:#f0c078;font-style:normal;font-size:11.5px}
   .flag{padding:7px 9px;margin-bottom:6px;font-size:12px;border-left:3px solid}
   .flag.high{border-color:#e8695c;background:#3a2b28}
   .flag.medium{border-color:#d9a04a;background:#39332a}
@@ -138,7 +165,7 @@
       <div><span>Agent model</span><b>{{ run.model }}</b></div>
       <div><span>Started</span><b>{{ run.started_at | ts }}</b></div>
       <div><span>Tool calls</span><b>{{ items | selectattr('kind','equalto','tool') | list | length }}</b></div>
-      <div><span>Outcome</span><b>{{ run.status }}</b></div>
+      <div><span>Outcome</span><b>{{ status_label }}</b></div>
       <div><span>Source</span><b>{{ 'recorded run' if run.mode == 'replay' else 'live run' }}</b></div>
     </div>
 
@@ -155,38 +182,60 @@
     <hr class="dash">
 
     {% for i in items %}
-    <div class="item {% if i.kind == 'undo' %}undoline{% elif i.status == 'error' %}failed{% endif %}">
+    <div class="item {% if i.kind == 'undo' %}undoline{% elif i.kind == 'denied' %}denyline{% elif i.kind == 'signoff' %}signline{% elif i.status in ('error', 'blocked') %}failed{% endif %}">
       <div class="l1">
         <span class="seq">#{{ i.seq }}</span>
         {% if i.kind == 'undo' %}
           <span class="tool">&#8617; RETURN — {{ i.tool }}</span>
+        {% elif i.kind == 'denied' %}
+          <span class="tool">&#10007; DENIED BY YOU — {{ i.tool }}</span>
+        {% elif i.kind == 'signoff' %}
+          <span class="tool">&#10003; REVIEWED &amp; SIGNED OFF</span>
         {% else %}
           <span class="tool">{{ i.tool }}</span>
         {% endif %}
         {% if i.status == 'error' %}<span class="badge risk-high">failed</span>{% endif %}
+        {% if i.status == 'blocked' %}<span class="badge risk-high">refused</span>{% endif %}
         <span class="price">
           {% if i.cost_usd %}${{ '%.4f' % i.cost_usd }}{% else %}—{% endif %}
         </span>
       </div>
 
-      {% if i.kind == 'undo' %}
+      {% if i.kind == 'denied' %}
+        <div class="args">{{ i.args_display | shortjson }}</div>
+        <div class="args" style="color:var(--hi)">not carried out —
+          {{ i.result.note }}</div>
+      {% elif i.kind == 'signoff' %}
+        <div class="args">{{ i.result.lines_reviewed }} lines reviewed,
+          {{ i.result.actions_reversed }} reversed — {{ i.result.note }}</div>
+      {% elif i.kind == 'undo' %}
         <div class="args">reverses line #{{ i.undoes_seq }}
           {%- if i.result.detail %} — {{ i.result.detail }}{% endif %}
           {%- if i.result.error %} — {{ i.result.error }}{% endif %}</div>
       {% else %}
         <div class="args">{{ i.args_display | shortjson }}</div>
-        {% if i.status == 'error' %}
+        {% if i.status in ('error', 'blocked') %}
           <div class="args" style="color:var(--hi)">{{ i.result.error }}</div>
         {% endif %}
       {% endif %}
 
       {% if i.reason %}
-      <div class="why"><span>Agent's stated reason</span>{{ i.reason }}</div>
+      <div class="why"><span>
+        {%- if i.kind == 'signoff' -%}Your note
+        {%- elif i.kind == 'undo' -%}Reversal recorded as
+        {%- elif i.kind == 'denied' -%}What the agent wanted, and why
+        {%- else -%}Agent's stated reason{%- endif -%}
+      </span>{{ i.reason }}</div>
       {% endif %}
 
       <div class="foot">
         <span class="badge risk-{{ i.risk }}">{{ i.risk }} risk</span>
-        {% if i.kind == 'undo' %}
+        {% if i.gate == 'approved' %}
+          <span class="badge k-reversible">you approved this</span>
+        {% elif i.gate == 'denied' %}
+          <span class="badge k-irreversible">you denied this</span>
+        {% endif %}
+        {% if i.kind in ('undo', 'denied', 'signoff') %}
           <span class="badge k-read_only">final</span>
         {% else %}
           <span class="badge k-{{ i.undo_kind }}">{{ i.undo_kind.replace('_',' ') }}</span>
@@ -218,12 +267,45 @@
     </div>
     {% endfor %}
 
+    {% if pending %}
+    <div class="pending">
+      <h4>&#9209; The agent is waiting for you — {{ pending.remaining }} action(s) left</h4>
+      <div class="l1">
+        <span class="tool">{{ pending.tool }}</span>
+        <span class="badge risk-{{ pending.risk }}">{{ pending.risk }} risk</span>
+        <span class="badge k-{{ pending.undo_kind }}">{{ pending.undo_kind.replace('_',' ') }}</span>
+      </div>
+      <div class="args" style="margin-left:0">{{ pending.args | shortjson }}</div>
+      {% if pending.reason %}
+      <div class="why"><span>Agent's stated reason</span>{{ pending.reason }}</div>
+      {% endif %}
+      <div class="acts">
+        <form method="post" action="/approve/{{ run.id }}" style="display:inline">
+          <button class="ok">Approve &amp; run it</button>
+        </form>
+        <form method="post" action="/deny/{{ run.id }}"
+              style="display:flex;gap:8px;flex:1;min-width:220px">
+          <input type="text" name="note" placeholder="Why not? (optional, goes on the receipt)">
+          <button class="deny">Deny</button>
+        </form>
+      </div>
+    </div>
+    {% endif %}
+
     <div class="totals">
-      <div><span>Billed input tokens</span><span>{{ '{:,}'.format(run.in_tokens) }}</span></div>
-      <div><span>Output tokens</span><span>{{ '{:,}'.format(run.out_tokens) }}</span></div>
-      <div><span>Actions reversed</span><span>{{ items | selectattr('kind','equalto','undo') | list | length }}</span></div>
-      <div class="grand"><span>Total cost of this run</span>
-        <span>${{ '%.4f' % run.cost_usd }}</span></div>
+      <div><span>Billed input tokens</span><span>{{ '{:,}'.format(totals.in_tokens) }}</span></div>
+      <div><span>Output tokens</span><span>{{ '{:,}'.format(totals.out_tokens) }}</span></div>
+      {% if totals.denied %}
+      <div><span>Actions you denied</span><span>{{ totals.denied }}</span></div>
+      {% endif %}
+      <div><span>Actions reversed</span><span>{{ totals.reversed }}</span></div>
+      <div class="grand"><span>Total cost {{ 'so far' if pending else 'of this run' }}</span>
+        <span>${{ '%.4f' % totals.cost_usd }}</span></div>
+      {% if run_free_tier %}
+      <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
+        Priced at {{ run.model }} published rates. Served on the free tier, so
+        nothing was actually billed.</div>
+      {% endif %}
     </div>
 
     {% if run.summary %}
@@ -232,6 +314,26 @@
     {% if run.error %}
     <div class="summary" style="background:#f6dedb"><span>Run note</span>{{ run.error }}</div>
     {% endif %}
+
+    <div class="sig">
+      {% if signature %}
+        <div class="signed">&#10003; Reviewed and signed off
+          {{ signature.started_at | ts }} — {{ signature.result.note }}</div>
+      {% elif pending %}
+        <div style="color:var(--dim)">Not yet reviewable — the run is still
+          waiting on your decision above.</div>
+      {% elif owned %}
+        <div><b>Nobody has signed this receipt.</b> If you have read it and accept
+          what the agent did, say so — your verdict becomes part of the record.</div>
+        <form method="post" action="/signoff/{{ run.id }}">
+          <input type="text" name="note" placeholder="Note for the record (optional)">
+          <button>Reviewed &amp; approve</button>
+        </form>
+      {% else %}
+        <div style="color:var(--dim)">Unsigned. Only the owner of a receipt can
+          sign it off.</div>
+      {% endif %}
+    </div>
 
     <div class="thanks">— end of receipt —<br>
       keep this for your records &middot; <a href="/api/run/{{ run.id }}">json</a></div>
@@ -244,8 +346,8 @@
       <small>This receipt is read-only so it stays intact for the next visitor.
         Take your own copy — it replays the recorded tool calls into a private
         workspace, so undo works and it costs nothing.</small>
-      <form method="post" action="/replay" style="margin-top:10px">
-        <button>Make it mine &amp; enable undo</button></form>
+      <form method="post" action="/start" style="margin-top:10px">
+        <button>Start the run &mdash; you approve each step</button></form>
       {% if provenance != 'recorded from a live run' %}
         <small style="margin-top:8px">Provenance: <b>{{ provenance }}</b>.
           {{ provenance_note }}</small>
@@ -261,29 +363,43 @@
     {% endif %}
 
     <div class="panel">
+      {% if live_available %}
       <h3>Run a task</h3>
       {% for p in presets %}
       <form method="post" action="/run">
         <input type="hidden" name="preset" value="{{ p.id }}">
-        <button class="ghost" title="{{ p.task }}"
-          {% if not live_available %}disabled{% endif %}>{{ p.label }}</button>
+        <button class="ghost" title="{{ p.task }}">{{ p.label }}</button>
       </form>
       {% endfor %}
-      {% if live_available %}
       <small style="margin:8px 0">Live runs use {{ model }} and are capped.
         {{ live_left }} left this session.</small>
       {% else %}
-      <small style="margin:8px 0">This deployment has no model key, so these
-        presets are read-only. Everything else on the page — the receipt, undo,
-        the dependency guard, the seal — is fully live without one. To watch the
-        agent generate a receipt from scratch, paste your own key below.</small>
+      <h3>What this agent gets asked</h3>
+      <ul class="tasklist">
+        {% for p in presets %}
+        <li>{{ p.label }}{% if p.task == run.task %}
+          <em>&larr; the run shown here</em>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      <small>Live runs are switched off on this public demo, so no visitor can
+        spend anyone's model budget. The receipt beside this is a recorded run of
+        the first task — and every control on it is real: undo, the dependency
+        guard, and the seal all work on live data.</small>
       {% endif %}
-      <form method="post" action="/run">
-        <input name="api_key" type="password" placeholder="sk-ant-… (optional, your own key)">
-        <input name="task" placeholder="Or describe your own task">
-        <button class="ghost">Run with my key</button>
+    </div>
+
+    <div class="panel">
+      <h3>Ask me before…</h3>
+      <form method="post" action="/start" class="gates">
+        {% for g in gates %}
+        <label>
+          <input type="radio" name="gate" value="{{ g.id }}"
+            {% if g.id == ws_gate %}checked{% endif %}>{{ g.label }}
+          <small>{{ g.blurb }}</small>
+        </label>
+        {% endfor %}
+        <button class="ghost">Restart with this setting</button>
       </form>
-      <small>A pasted key is used for that one request and never stored.</small>
     </div>
 
     <div class="panel">

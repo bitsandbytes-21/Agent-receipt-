@@ -25,7 +25,7 @@ GENESIS = "0" * 64
 _HASHED = (
     "run_id", "workspace_id", "seq", "kind", "tool", "args_json", "result_json",
     "status", "reason", "risk", "undo_kind", "entity", "undoes_step",
-    "started_at", "duration_ms",
+    "started_at", "duration_ms", "gate",
 )
 
 SCHEMA = """
@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS workspaces (
     id          TEXT PRIMARY KEY,
     created_at  REAL NOT NULL,
     live_runs   INTEGER NOT NULL DEFAULT 0,
-    seeded      INTEGER NOT NULL DEFAULT 0
+    seeded      INTEGER NOT NULL DEFAULT 0,
+    gate        TEXT NOT NULL DEFAULT 'risky'   -- all | risky | none
 );
 
 CREATE TABLE IF NOT EXISTS runs (
@@ -49,7 +50,9 @@ CREATE TABLE IF NOT EXISTS runs (
     out_tokens    INTEGER NOT NULL DEFAULT 0,
     cost_usd      REAL NOT NULL DEFAULT 0.0,
     summary       TEXT,
-    error         TEXT
+    error         TEXT,
+    pending_json  TEXT NOT NULL DEFAULT '[]',   -- queued calls not yet run
+    gate          TEXT NOT NULL DEFAULT 'risky'
 );
 
 CREATE TABLE IF NOT EXISTS steps (
@@ -66,6 +69,7 @@ CREATE TABLE IF NOT EXISTS steps (
     risk              TEXT NOT NULL DEFAULT 'low',
     undo_kind         TEXT NOT NULL DEFAULT 'irreversible',
     entity            TEXT NOT NULL DEFAULT '',
+    gate              TEXT NOT NULL DEFAULT '',  -- '' | auto | approved | denied
     undo_payload_json TEXT NOT NULL DEFAULT 'null',
     undoes_step       TEXT,
     started_at        REAL NOT NULL,
@@ -97,9 +101,23 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+# Columns added after the first release. The demo database is disposable, but a
+# developer's local copy should survive a pull.
+_MIGRATIONS = (
+    ("workspaces", "gate", "TEXT NOT NULL DEFAULT 'risky'"),
+    ("runs", "pending_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("runs", "gate", "TEXT NOT NULL DEFAULT 'risky'"),
+    ("steps", "gate", "TEXT NOT NULL DEFAULT ''"),
+)
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     with _write_lock:
         conn.executescript(SCHEMA)
+        for table, column, decl in _MIGRATIONS:
+            cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if column not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
         conn.commit()
 
 
@@ -113,16 +131,41 @@ def step_hash(row: dict, prev_hash: str) -> str:
 # writes
 # --------------------------------------------------------------------------- #
 
-def new_run(conn, workspace_id: str, task: str, model: str, mode: str = "live") -> str:
+def new_run(conn, workspace_id: str, task: str, model: str, mode: str = "live",
+            pending: Any = None, gate: str = "none") -> str:
     run_id = uuid.uuid4().hex[:12]
     with _write_lock:
         conn.execute(
-            "INSERT INTO runs (id, workspace_id, task, model, mode, status, started_at)"
-            " VALUES (?,?,?,?,?,?,?)",
-            (run_id, workspace_id, task, model, mode, "running", time.time()),
+            "INSERT INTO runs (id, workspace_id, task, model, mode, status,"
+            " started_at, pending_json, gate) VALUES (?,?,?,?,?,?,?,?,?)",
+            (run_id, workspace_id, task, model, mode, "running", time.time(),
+             canonical(pending or []), gate),
         )
         conn.commit()
     return run_id
+
+
+def set_pending(conn, run_id: str, pending: list, status: str) -> None:
+    with _write_lock:
+        conn.execute("UPDATE runs SET pending_json=?, status=? WHERE id=?",
+                     (canonical(pending), status, run_id))
+        conn.commit()
+
+
+def get_pending(conn, run_id: str) -> list:
+    r = conn.execute("SELECT pending_json FROM runs WHERE id=?", (run_id,)).fetchone()
+    return json.loads(r["pending_json"] or "[]") if r else []
+
+
+def set_gate(conn, workspace_id: str, gate: str) -> None:
+    with _write_lock:
+        conn.execute("UPDATE workspaces SET gate=? WHERE id=?", (gate, workspace_id))
+        conn.commit()
+
+
+def get_gate(conn, workspace_id: str) -> str:
+    r = conn.execute("SELECT gate FROM workspaces WHERE id=?", (workspace_id,)).fetchone()
+    return (r["gate"] if r else "risky") or "risky"
 
 
 def finish_run(conn, run_id: str, status: str, summary: str = "",
@@ -140,7 +183,7 @@ def finish_run(conn, run_id: str, status: str, summary: str = "",
 def append_step(conn, *, run_id: str, workspace_id: str, kind: str, tool: str,
                 args: Any, result: Any, status: str, reason: str = "",
                 risk: str = "low", undo_kind: str = "irreversible",
-                entity: str = "", undo_payload: Any = None,
+                entity: str = "", gate: str = "", undo_payload: Any = None,
                 undoes_step: str | None = None, started_at: float | None = None,
                 duration_ms: int = 0, in_tokens: int = 0, out_tokens: int = 0,
                 cost_usd: float = 0.0) -> dict:
@@ -158,6 +201,7 @@ def append_step(conn, *, run_id: str, workspace_id: str, kind: str, tool: str,
         "risk": risk,
         "undo_kind": undo_kind,
         "entity": entity or "",
+        "gate": gate or "",
         "undo_payload_json": canonical(undo_payload),
         "undoes_step": undoes_step,
         "started_at": started_at if started_at is not None else time.time(),

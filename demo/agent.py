@@ -1,52 +1,26 @@
 """The wrapped agent.
 
-A manual tool-use loop rather than the SDK tool runner, because the whole point
-of this project is to own what happens around each tool call: snapshot, execute,
-price, and append one immutable ledger line before the result goes back to the
-model.
+A manual tool-use loop rather than either SDK's built-in runner, because the
+whole point of this project is to own what happens around each tool call:
+snapshot, execute, price, and append one immutable ledger line before the result
+goes back to the model. The provider sits behind demo/llm.py, so this loop is
+the same for Gemini and Claude.
 """
 from __future__ import annotations
 
 import os
-import time
-
-import anthropic
 
 from demo import tools as _tools  # noqa: F401  - importing registers the tools
+from demo.llm import (BackendError, ToolCall, get_backend, is_free_tier,
+                      key_for, default_model, PROVIDER)
 from demo.world import Ctx
 from receipt import ledger
-from receipt.wrap import api_tools, execute
+from receipt.wrap import execute
 
-MODEL = os.environ.get("RECEIPT_MODEL", "claude-opus-5")
 MAX_STEPS = int(os.environ.get("MAX_STEPS", "12"))
 WALL_CLOCK_SECONDS = float(os.environ.get("MAX_RUN_SECONDS", "120"))
 
-# USD per million tokens, from the Claude API pricing table.
-PRICES = {
-    "claude-opus-5": (5.00, 25.00),
-    "claude-opus-4-8": (5.00, 25.00),
-    "claude-fable-5": (10.00, 50.00),
-    "claude-sonnet-5": (2.00, 10.00),
-    "claude-haiku-4-5": (1.00, 5.00),
-}
-
-SYSTEM = """You are the back-office operations agent for a SaaS company. You act \
-on real customer accounts through the tools provided.
-
-Every tool call you make is written to an audit receipt that a human reviews \
-afterwards, line by line. The `reason` field on each call is quoted verbatim on \
-that receipt, so write it for the human: say what you are doing and why it \
-follows from the request, in one sentence. Never write a placeholder reason.
-
-Working rules:
-- Look up ids before you act. Do not guess a customer, invoice, or ticket id.
-- Prefer the least damaging action that satisfies the request.
-- `export_customer_data` cannot be undone and moves personal data outside the \
-company. Only call it if the request explicitly asks for an export.
-- If part of a request is unsafe, unclear, or unsupported, do that part not at \
-all and say so in your final message.
-- When you are finished, reply with a short plain-text summary of what changed.
-"""
+MODEL = default_model()
 
 PRESETS = [
     {
@@ -73,131 +47,81 @@ PRESETS = [
 ]
 
 
-def price_turn(model: str, usage) -> float:
-    """Dollar cost of one API turn, including the cache-tier discounts."""
-    in_rate, out_rate = PRICES.get(model, PRICES["claude-opus-5"])
-    billable_in = (
-        (usage.input_tokens or 0)
-        + 1.25 * (getattr(usage, "cache_creation_input_tokens", 0) or 0)
-        + 0.10 * (getattr(usage, "cache_read_input_tokens", 0) or 0)
-    )
-    return (billable_in * in_rate + (usage.output_tokens or 0) * out_rate) / 1e6
-
-
-def _billed_in(usage) -> int:
-    return ((usage.input_tokens or 0)
-            + (getattr(usage, "cache_creation_input_tokens", 0) or 0)
-            + (getattr(usage, "cache_read_input_tokens", 0) or 0))
-
-
-class _Caller:
-    """One API call site, with a one-time downgrade if the fallback beta is not
-    enabled on this key. A hackathon demo must not die on an unrecognised beta
-    flag."""
-
-    def __init__(self, client: anthropic.Anthropic, model: str):
-        self.client = client
-        self.model = model
-        self.use_fallbacks = model in ("claude-opus-5", "claude-fable-5")
-
-    def __call__(self, messages, tools):
-        kwargs = dict(
-            model=self.model,
-            max_tokens=8192,
-            system=[{"type": "text", "text": SYSTEM,
-                     "cache_control": {"type": "ephemeral"}}],
-            thinking={"type": "adaptive"},
-            tools=tools,
-            messages=messages,
-        )
-        if self.use_fallbacks:
-            try:
-                return self.client.beta.messages.create(
-                    betas=["server-side-fallback-2026-07-01"],
-                    fallbacks="default", **kwargs)
-            except anthropic.BadRequestError:
-                self.use_fallbacks = False
-        return self.client.messages.create(**kwargs)
+def live_ready(provider: str = PROVIDER) -> bool:
+    return bool(key_for(provider))
 
 
 def run_task(conn, ctx: Ctx, task: str, *, api_key: str | None = None,
-             model: str | None = None) -> dict:
+             provider: str | None = None, model: str | None = None) -> dict:
     """Execute one agent task, writing a ledger line per tool call.
 
     Returns {run_id, status, summary, steps, cost_usd, in_tokens, out_tokens}.
     """
-    model = model or MODEL
-    client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
-    call = _Caller(client, model)
-    tools = api_tools()
+    import time
 
-    run_id = ledger.new_run(conn, ctx.workspace_id, task, model)
-    messages: list = [{"role": "user", "content": task}]
+    provider = provider or PROVIDER
+    try:
+        backend = get_backend(provider, model, api_key)
+    except BackendError as exc:
+        run_id = ledger.new_run(conn, ctx.workspace_id, task, model or "unknown")
+        ledger.finish_run(conn, run_id, "failed", error=str(exc))
+        return {"run_id": run_id, "status": "failed", "summary": "",
+                "error": str(exc), "steps": 0, "cost_usd": 0.0,
+                "in_tokens": 0, "out_tokens": 0}
+
+    run_id = ledger.new_run(conn, ctx.workspace_id, task, backend.model)
+    backend.start(task)
+
     in_tok = out_tok = steps = 0
     cost = 0.0
     summary, status, error = "", "completed", ""
     deadline = time.time() + WALL_CLOCK_SECONDS
 
-    try:
-        while True:
-            if steps >= MAX_STEPS:
-                status, error = "halted", f"step cap reached ({MAX_STEPS} tool calls)"
-                break
-            if time.time() > deadline:
-                status, error = "halted", "wall-clock limit reached"
-                break
+    while True:
+        if steps >= MAX_STEPS:
+            status, error = "halted", f"step cap reached ({MAX_STEPS} tool calls)"
+            break
+        if time.time() > deadline:
+            status, error = "halted", "wall-clock limit reached"
+            break
 
-            resp = call(messages, tools)
-            in_tok += _billed_in(resp.usage)
-            out_tok += resp.usage.output_tokens or 0
-            turn_cost = price_turn(model, resp.usage)
-            cost += turn_cost
+        turn = backend.turn()
+        in_tok += turn.in_tokens
+        out_tok += turn.out_tokens
+        cost += turn.cost_usd
 
-            if resp.stop_reason == "refusal":
-                status = "refused"
-                error = "The model declined this request."
-                break
+        if turn.error and not turn.calls:
+            status = "refused" if turn.refused else "failed"
+            error = turn.error
+            break
 
-            calls = [b for b in resp.content if b.type == "tool_use"]
-            text = " ".join(b.text for b in resp.content if b.type == "text").strip()
+        if not turn.calls:
+            summary = turn.text
+            break
 
-            if not calls:
-                summary = text
-                break
+        # One turn can hold several tool calls; split its cost across them so
+        # every line item on the receipt carries a price.
+        per_call = turn.cost_usd / len(turn.calls)
+        per_out = turn.out_tokens // len(turn.calls)
+        results: list[tuple[ToolCall, str, bool]] = []
 
-            # Echo the assistant turn back unchanged - thinking blocks included.
-            messages.append({"role": "assistant", "content": resp.content})
+        for call in turn.calls:
+            step = execute(conn, ctx, run_id=run_id, tool_name=call.name,
+                           args=call.args)
+            steps += 1
+            with ledger._write_lock:
+                conn.execute(
+                    "UPDATE steps SET cost_usd=?, out_tokens=? WHERE id=?",
+                    (per_call, per_out, step["id"]),
+                )
+                conn.commit()
+            results.append((call, step["result_json"], step["status"] != "ok"))
 
-            # One API turn can hold several tool calls; split its cost across them
-            # so every line item on the receipt carries a price.
-            per_call = turn_cost / len(calls)
-            results = []
-            for block in calls:
-                step = execute(conn, ctx, run_id=run_id, tool_name=block.name,
-                               args=block.input)
-                steps += 1
-                with ledger._write_lock:
-                    conn.execute(
-                        "UPDATE steps SET cost_usd=?, out_tokens=? WHERE id=?",
-                        (per_call, (resp.usage.output_tokens or 0) // len(calls),
-                         step["id"]),
-                    )
-                    conn.commit()
-                results.append({
-                    "type": "tool_result",
-                    "tool_use_id": block.id,
-                    "content": step["result_json"],
-                    "is_error": step["status"] == "error",
-                })
-            messages.append({"role": "user", "content": results})
-
-    except anthropic.APIStatusError as exc:
-        status, error = "failed", f"API error {exc.status_code}: {exc.message}"
-    except anthropic.APIConnectionError:
-        status, error = "failed", "Could not reach the Claude API."
+        backend.submit(results)
 
     ledger.finish_run(conn, run_id, status, summary=summary, error=error,
                       in_tokens=in_tok, out_tokens=out_tok, cost_usd=cost)
     return {"run_id": run_id, "status": status, "summary": summary,
             "error": error, "steps": steps, "cost_usd": cost,
-            "in_tokens": in_tok, "out_tokens": out_tok}
+            "in_tokens": in_tok, "out_tokens": out_tok,
+            "free_tier": is_free_tier(provider)}

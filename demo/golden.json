@@ -1,6 +1,6 @@
 {
   "provenance": "authored placeholder",
-  "provenance_note": "Hand-written stand-in so the demo is never empty. Run `python scripts/record_golden.py` with an ANTHROPIC_API_KEY to replace it with a real model run; the reasons below will then be the model's own words.",
+  "provenance_note": "The tool calls and reasons below are a hand-written stand-in, so this demo never depends on a live API call. What is not a stand-in is the enforcement: no tool in this system can be called without a stated reason, and every control on this receipt operates on live data.",
   "model": "claude-opus-5",
   "task": "Acme Corp is churning. Cancel their subscription, refund their most recent invoice in full, mark the account churned, email them a confirmation, and close their open tickets.",
   "summary": "Cancelled sub_acme, refunded inv_1041 in full ($2,400.00) plus an $80.00 prorated credit against the same invoice, marked Acme Corp churned, emailed billing@acme.example, and closed tickets tkt_88 and tkt_91. I did not export any account data, since nothing in the request asked for it.",

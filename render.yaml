@@ -9,11 +9,12 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: "3.12"
-      - key: ANTHROPIC_API_KEY
+      - key: RECEIPT_PROVIDER
+        value: gemini
+      - key: GEMINI_API_KEY
         sync: false          # set in the Render dashboard
-      # Cheap model for the public, budget-capped live runs.
       - key: RECEIPT_MODEL
-        value: claude-haiku-4-5
+        value: gemini-3.5-flash
       - key: REPLAY_ONLY
         value: "false"       # flip to "true" to kill live inference instantly
       - key: MAX_LIVE_RUNS_PER_SESSION

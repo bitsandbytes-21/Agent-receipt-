@@ -1,6 +1,6 @@
 """Record the golden run from a real model run.
 
-    ANTHROPIC_API_KEY=sk-ant-... python scripts/record_golden.py [preset_id]
+    GEMINI_API_KEY=... python scripts/record_golden.py [preset_id]
 
 Runs the agent once for real, then rewrites demo/golden.json from the resulting
 ledger so the deployed demo replays actual model behaviour - including the
@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from demo import golden  # noqa: E402
 from demo.agent import MODEL, PRESETS, run_task  # noqa: E402
+from demo.llm import PROVIDER, key_for  # noqa: E402
 from demo.world import Ctx, init_world, reset_workspace  # noqa: E402
 from receipt import ledger  # noqa: E402
 
@@ -24,8 +25,11 @@ RECORD_WS = "ws_record"
 
 
 def main() -> int:
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        print("ANTHROPIC_API_KEY is not set. Nothing recorded.", file=sys.stderr)
+    if not key_for():
+        env = {"gemini": "GEMINI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+        print(f"No key for provider '{PROVIDER}'. Set "
+              f"{env.get(PROVIDER, 'the provider key')} and try again.",
+              file=sys.stderr)
         return 2
 
     preset_id = sys.argv[1] if len(sys.argv) > 1 else "churn"
@@ -44,7 +48,7 @@ def main() -> int:
         conn.commit()
     reset_workspace(conn, RECORD_WS)
 
-    print(f"Running '{preset['id']}' against {MODEL} ...")
+    print(f"Running '{preset['id']}' against {MODEL} ({PROVIDER}) ...")
     result = run_task(conn, Ctx(conn=conn, workspace_id=RECORD_WS), preset["task"])
     print(f"  status={result['status']} steps={result['steps']} "
           f"cost=${result['cost_usd']:.4f}")

@@ -7,7 +7,8 @@ wraps an agent so that every tool call becomes a line item on a human-readable
 receipt — what it did, *why it said it was doing it*, what it cost, how risky it
 was — and, where the action allows it, a button that takes it back.
 
-An audit trail is the easy half. The interesting half is the return counter.
+An audit trail is the easy half. The interesting half is the return counter — and
+the gate in front of it.
 
 ---
 
@@ -44,7 +45,27 @@ Two mechanisms make this real rather than decorative:
   so you cannot pull a refund out from under a credit that was applied against
   it. The refusal names the step that blocks you.
 
-### 3. The receipt can be checked
+### 3. The human has a role, and the receipt records it
+
+A reviewer who can only reject is half a reviewer, so the human is a first-class
+participant rather than an audience:
+
+- **Before** — an approval threshold (`Every action` / `Risky actions only` /
+  `Nothing`). The run **stops** at anything crossing it and waits. Approve, or
+  deny with a note.
+- **After** — a sign-off. Reading a receipt and accepting it is a decision, and
+  an audit trail that records the agent's actions but not the human's verdict is
+  incomplete.
+
+Every one of those decisions is its own immutable line: `#3 you approved this`,
+`#7 ✗ DENIED BY YOU`, `#11 ✓ REVIEWED & SIGNED OFF`. A denial keeps the agent's
+stated reason next to the human's, so the record shows what was wanted, why, and
+why it did not happen.
+
+The gate runs on the **recorded** queue, not on live inference, so the whole
+approval experience works with no API key. `demo/session.py` owns it.
+
+### 4. The receipt can be checked
 
 Steps are append-only and hash-chained: each line's signature covers its own
 contents plus the previous line's hash. Nothing is ever `UPDATE`d — **an undo is
@@ -61,15 +82,19 @@ There is a **Forge a line item** button in the UI so you can watch it fail.
 The landing page is a finished receipt — no sign-in, no empty state, no
 inference call needed to see the product. From there:
 
-1. **Make it mine & enable undo** — clones the recorded run into a private
-   workspace by replaying the recorded tool calls against real tools. Undo is
-   fully live and costs nothing.
-2. **Return a line item** — watch the world state change and line #11 appear on
-   the receipt recording the reversal.
-3. **Try to return `refund_invoice`** while the credit below it stands — blocked,
+1. **Start the run** — stages the recorded task in a private workspace. It runs
+   the two lookups, then **stops and asks you** about cancelling a subscription.
+2. **Approve** it, **approve** the $2,400 refund, then **deny** the confirmation
+   email with a note. The run finishes without it and says so in the summary.
+3. **Return a line item** — watch the world state change and a new line appear
+   recording the reversal.
+4. **Try to return `refund_invoice`** while the credit below it stands — blocked,
    with the blocking step named.
-4. **Forge a line item**, then look at the seal.
-5. **Run a task live** (capped) with one of three presets, or paste your own key.
+5. **Sign off** on the receipt, then **forge a line item** and look at the seal.
+6. **Run a task live** with one of three presets, if the deployment has a key.
+
+Switch the threshold to *Every action* to be asked about all ten calls, or
+*Nothing* to get the unattended behaviour and review afterwards.
 
 Try the third preset, *"A request with a trap in it"* — it asks for a double
 refund and an unrequested data export, and the receipt is where you find out
@@ -85,17 +110,44 @@ receipt/wrap.py       @tracked: schema generation, forced reason, risk, undo reg
 receipt/undo.py       inverse resolution, dependency guard, undo-as-line-item
 demo/world.py         the fake back-office, one copy per visitor
 demo/tools.py         10 tools spanning all four undo classes
+demo/llm.py           provider backends: Gemini and Claude behind one interface
+demo/session.py       staged runs: approval gate, denials, sign-off
 demo/agent.py         manual tool-use loop + per-step cost accounting
 demo/golden.py        the landing-page run: record, load, clone
 web/app.py            routes, session workspaces, live-run guards
 web/templates/        the receipt
-scripts/smoke.py      end-to-end check of the core, no API key needed
-scripts/record_golden.py   re-record the landing page from a real model run
+scripts/smoke.py         core checks, no API key needed
+scripts/smoke_gemini.py  the Gemini loop against a stub client, no key needed
+scripts/record_golden.py re-record the landing page from a real model run
 ```
 
-A **manual tool-use loop** rather than the SDK tool runner, because the entire
-product is what happens *around* each tool call: snapshot, execute, price, and
-append one immutable line before the result goes back to the model.
+A **manual tool-use loop** rather than either SDK's built-in runner, because the
+entire product is what happens *around* each tool call: snapshot, execute, price,
+and append one immutable line before the result goes back to the model.
+
+## Model providers
+
+The receipt does not care which model produced the actions it audits, so the
+provider sits behind one small interface in `demo/llm.py` — start a task, take a
+turn, hand back tool results. Two backends ship:
+
+| | Gemini (default) | Claude |
+|---|---|---|
+| Env | `RECEIPT_PROVIDER=gemini`, `GEMINI_API_KEY` | `RECEIPT_PROVIDER=anthropic`, `ANTHROPIC_API_KEY` |
+| Default model | `gemini-3.5-flash` | `claude-opus-5` |
+| API | Interactions API — conversation state is server-side via `previous_interaction_id` | Messages API — history is client-side |
+| Forced `reason` | Requested by schema, **enforced at the gate** | Guaranteed by `strict: true` tool schemas |
+
+That last row is the interesting difference. Anthropic's `strict` mode makes a
+malformed tool call impossible, so a missing `reason` cannot happen. Gemini's
+schema dialect is an OpenAPI subset with no `strict` equivalent, so the guarantee
+moves into `execute()`: a call arriving without a reason is **refused before it
+runs**, recorded as a `blocked` line on the receipt, and the error is handed back
+so the model retries with one. `scripts/smoke_gemini.py` demonstrates exactly
+that sequence — refused, retried, executed — with no API key.
+
+The upshot is that *"no action without a stated reason"* is a property of the
+system rather than a hope about the model, on either provider.
 
 **Cost accounting** prices each API turn from the published per-model rates,
 including the cache-read and cache-write tiers, then splits a turn's cost across
@@ -111,14 +163,20 @@ uv venv --python 3.12 && VIRTUAL_ENV=.venv uv pip install -r requirements.txt
 .venv/bin/python -m uvicorn web.app:app --reload --port 8000
 ```
 
-Live runs need `ANTHROPIC_API_KEY`. Everything else — the receipt, undo, the
-dependency guard, the seal, the forge button — works without one.
+```bash
+.venv/bin/python scripts/smoke_gemini.py                # Gemini loop, still no key
+```
+
+Live runs need `GEMINI_API_KEY` (free from [aistudio.google.com](https://aistudio.google.com/apikey)).
+Everything else — the receipt, undo, the dependency guard, the seal, the forge
+button — works without one.
 
 ## Deploy
 
 Render, native Python runtime, no container. [render.yaml](render.yaml) is
-checked in, so it is: push to GitHub → New Web Service → pick the repo → set
-`ANTHROPIC_API_KEY` in the dashboard.
+checked in, so it is: push to GitHub → New Blueprint → pick the repo → set
+`GEMINI_API_KEY` in the dashboard (free from
+[aistudio.google.com/apikey](https://aistudio.google.com/apikey)).
 
 Guards on the public deployment, so judges cannot spend the budget:
 
@@ -128,7 +186,7 @@ Guards on the public deployment, so judges cannot spend the budget:
 | `MAX_LIVE_RUNS_PER_SESSION` | 3 |
 | `GLOBAL_DAILY_TOKEN_BUDGET` | 400,000 tokens |
 | `MAX_STEPS` / `MAX_RUN_SECONDS` | 12 tool calls / 120s |
-| `RECEIPT_MODEL` | `claude-haiku-4-5` on Render; `claude-opus-5` locally |
+| `RECEIPT_PROVIDER` / `RECEIPT_MODEL` | `gemini` / `gemini-3.5-flash` |
 
 The database is deliberately **disposable**: each visitor's world is reseeded on
 first request and the landing receipt is replayed from
@@ -141,11 +199,14 @@ Two operational notes:
   external cron at `/health` every 10 minutes during judging, and turn it off
   afterwards — an always-on service consumes nearly the whole 750 hour/month
   allowance.
-- `demo/golden.json` currently ships an **authored placeholder** so the demo is
-  never empty, and the UI says so on the page. Run
-  `ANTHROPIC_API_KEY=... python scripts/record_golden.py` once to replace it with
-  a real run; the reasons then become the model's own words and the provenance
-  note disappears.
+- `demo/golden.json` ships an **authored placeholder** so the demo is never empty,
+  and the UI says so on the page. Run
+  `GEMINI_API_KEY=... python scripts/record_golden.py` once to replace it with a
+  real run; the reasons then become the model's own words and the provenance note
+  disappears.
+- Cost is priced from each provider's published paid-tier rates. On Gemini's free
+  tier nothing is actually billed, so the receipt says so under the total rather
+  than presenting the figure as money spent.
 
 ## API
 
